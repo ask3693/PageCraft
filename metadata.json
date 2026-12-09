@@ -1,0 +1,6 @@
+{
+  "name": "NetCraft",
+  "description": "Interactive browser workspace to navigate web pages one by one, capture all loaded API calls with headers, request bodies, and response payloads, and export automation test suites.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
