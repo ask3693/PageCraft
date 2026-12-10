@@ -32,16 +32,17 @@ export default function App() {
   const [activeSuiteId, setActiveSuiteId] = useState<string>(initialSuite.id);
   const [activeTab, setActiveTab] = useState<AppTab>('studio');
 
-  // Remote browser session state
+  // Proxied iframe session state
   const [sessionState, setSessionState] = useState<BrowserPageState | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
-  const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [liveRequests, setLiveRequests] = useState<CapturedApiCall[]>([]);
   const [isNavigating, setIsNavigating] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
   const [captureModalOpen, setCaptureModalOpen] = useState(false);
+  const [reloadCounter, setReloadCounter] = useState(0);
   const [toast, setToast] = useState<{ message: string; actionLabel?: string } | null>(null);
 
+  const historyRef = useRef<{ urls: string[]; index: number }>({ urls: [], index: -1 });
   const sessionIdRef = useRef<string | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
 
@@ -50,7 +51,7 @@ export default function App() {
     [suites, activeSuiteId],
   );
 
-  // Ensure any previously stored suites are cleared so refresh always starts fresh
+  // Clear any previously stored suites so refresh always starts fresh
   useEffect(() => {
     try {
       localStorage.removeItem('netcraft_suites_v1');
@@ -67,6 +68,73 @@ export default function App() {
     }, 4500);
   }, []);
 
+  const syncHistoryFlags = useCallback((url: string, title?: string, loadState?: BrowserPageState['loadState'], loadTimeMs?: number | null) => {
+    setSessionState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        url,
+        title: title ?? prev.title,
+        loadState: loadState ?? prev.loadState,
+        lastLoadTimeMs: loadTimeMs !== undefined ? loadTimeMs : prev.lastLoadTimeMs,
+        canGoBack: historyRef.current.index > 0,
+        canGoForward: historyRef.current.index < historyRef.current.urls.length - 1,
+      };
+    });
+  }, []);
+
+  // Listen to postMessage events from inside the proxied iframe
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as {
+        source?: string;
+        type?: string;
+        payload?: {
+          url?: string;
+          title?: string;
+          loadState?: BrowserPageState['loadState'];
+          loadTimeMs?: number | null;
+        };
+      };
+      if (!data || data.source !== 'netcraft-proxy' || !data.payload) return;
+
+      if (data.type === 'NETCRAFT_STATE') {
+        const nextUrl = data.payload.url || '';
+        const nextTitle = data.payload.title || nextUrl;
+        if (data.payload.loadState === 'loaded') {
+          setIsNavigating(false);
+        }
+        setSessionState((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            url: nextUrl || prev.url,
+            title: nextTitle || prev.title,
+            loadState: data.payload?.loadState ?? prev.loadState,
+            lastLoadTimeMs:
+              data.payload?.loadTimeMs !== undefined
+                ? data.payload.loadTimeMs
+                : prev.lastLoadTimeMs,
+            canGoBack: historyRef.current.index > 0,
+            canGoForward: historyRef.current.index < historyRef.current.urls.length - 1,
+          };
+        });
+      } else if (data.type === 'NETCRAFT_NAVIGATE' && data.payload.url) {
+        const nextUrl = data.payload.url;
+        const h = historyRef.current;
+        if (h.urls[h.index] !== nextUrl) {
+          h.urls = [...h.urls.slice(0, h.index + 1), nextUrl];
+          h.index = h.urls.length - 1;
+        }
+        setIsNavigating(true);
+        syncHistoryFlags(nextUrl, nextUrl, 'loading', null);
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [syncHistoryFlags]);
+
   const connectEventStream = useCallback((sessionId: string) => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -75,26 +143,6 @@ export default function App() {
 
     const es = new EventSource(`/api/session/${sessionId}/events`);
     eventSourceRef.current = es;
-
-    es.addEventListener('state', (ev) => {
-      try {
-        const state = JSON.parse((ev as MessageEvent).data) as BrowserPageState;
-        setSessionState(state);
-      } catch {
-        // Ignore malformed event
-      }
-    });
-
-    es.addEventListener('frame', (ev) => {
-      try {
-        const payload = JSON.parse((ev as MessageEvent).data) as { dataUrl: string };
-        if (payload.dataUrl) {
-          setScreenshotDataUrl(payload.dataUrl);
-        }
-      } catch {
-        // Ignore
-      }
-    });
 
     es.addEventListener('snapshot', (ev) => {
       try {
@@ -150,16 +198,13 @@ export default function App() {
     es.addEventListener('cleared', () => {
       setLiveRequests([]);
     });
-
-    es.onerror = () => {
-      // Browser EventSource retries automatically unless closed
-    };
   }, []);
 
   const initSession = useCallback(async () => {
     setSessionError(null);
     setLiveRequests([]);
-    setScreenshotDataUrl(null);
+    historyRef.current = { urls: [], index: -1 };
+
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
@@ -172,16 +217,25 @@ export default function App() {
 
     try {
       const res = await fetch('/api/session', { method: 'POST' });
-      const data = (await res.json()) as { state?: BrowserPageState; error?: string };
-      if (!res.ok || !data.state) {
-        setSessionError(data.error || 'Could not start remote browser session.');
+      const data = (await res.json()) as { sessionId?: string; error?: string };
+      if (!res.ok || !data.sessionId) {
+        setSessionError(data.error || 'Could not start NetCraft proxy session.');
         return;
       }
-      sessionIdRef.current = data.state.sessionId;
-      setSessionState(data.state);
-      connectEventStream(data.state.sessionId);
+      sessionIdRef.current = data.sessionId;
+      setSessionState({
+        sessionId: data.sessionId,
+        url: '',
+        title: '',
+        loadState: 'idle',
+        lastLoadTimeMs: null,
+        canGoBack: false,
+        canGoForward: false,
+        viewport: { width: 1280, height: 800 },
+      });
+      connectEventStream(data.sessionId);
     } catch {
-      setSessionError('Unable to connect to NetCraft browser server.');
+      setSessionError('Unable to connect to NetCraft server.');
     }
   }, [connectEventStream]);
 
@@ -197,80 +251,71 @@ export default function App() {
     };
   }, [initSession]);
 
-  const handleNavigate = useCallback(async (url: string, clearBuffer = false) => {
-    const sid = sessionIdRef.current;
-    if (!sid) return;
-    setSessionError(null);
-    setIsNavigating(true);
-    try {
-      const res = await fetch(`/api/session/${sid}/navigate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, clearBuffer }),
-      });
-      const data = (await res.json()) as { state?: BrowserPageState; error?: string };
-      if (!res.ok) {
-        setSessionError(data.error || 'Navigation failed.');
-      } else if (data.state) {
-        setSessionState(data.state);
-      }
-    } catch {
-      setSessionError('Network error communicating with browser session.');
-    } finally {
-      setIsNavigating(false);
-    }
-  }, []);
-
-  const handleAction = useCallback(
-    async (action: {
-      type: 'click' | 'dblclick' | 'type' | 'key' | 'scroll' | 'back' | 'forward' | 'reload';
-      x?: number;
-      y?: number;
-      text?: string;
-      key?: string;
-      deltaY?: number;
-    }) => {
+  const handleNavigate = useCallback(
+    async (rawUrl: string, clearBuffer = false) => {
       const sid = sessionIdRef.current;
       if (!sid) return;
-      const isNavAction =
-        action.type === 'back' || action.type === 'forward' || action.type === 'reload';
-      if (isNavAction) setIsNavigating(true);
+      setSessionError(null);
+      setIsNavigating(true);
       try {
-        const res = await fetch(`/api/session/${sid}/action`, {
+        if (clearBuffer) {
+          await fetch(`/api/session/${sid}/clear`, { method: 'POST' });
+          setLiveRequests([]);
+        }
+        const res = await fetch(`/api/session/${sid}/validate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(action),
+          body: JSON.stringify({ url: rawUrl }),
         });
-        const data = (await res.json()) as { state?: BrowserPageState; error?: string };
-        if (res.status === 404) {
-          setSessionError('Browser session expired. Click Reset Browser to start a new session.');
-        } else if (data.state) {
-          setSessionState(data.state);
+        const data = (await res.json()) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          setIsNavigating(false);
+          setSessionError(data.error || 'Invalid target URL.');
+          return;
         }
+
+        const h = historyRef.current;
+        if (h.urls[h.index] !== data.url) {
+          h.urls = [...h.urls.slice(0, h.index + 1), data.url];
+          h.index = h.urls.length - 1;
+        }
+
+        setReloadCounter((c) => c + 1);
+        syncHistoryFlags(data.url, data.url, 'loading', null);
       } catch {
-        // Ignore transient input errors
-      } finally {
-        if (isNavAction) setIsNavigating(false);
+        setIsNavigating(false);
+        setSessionError('Network error validating target URL.');
       }
     },
-    [],
+    [syncHistoryFlags],
   );
 
-  const handleViewportChange = useCallback(async (width: number, height: number) => {
-    const sid = sessionIdRef.current;
-    if (!sid) return;
-    try {
-      const res = await fetch(`/api/session/${sid}/viewport`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ width, height }),
-      });
-      const data = (await res.json()) as { state?: BrowserPageState };
-      if (data.state) setSessionState(data.state);
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const handleBack = useCallback(() => {
+    const h = historyRef.current;
+    if (h.index <= 0) return;
+    h.index -= 1;
+    const prevUrl = h.urls[h.index];
+    setIsNavigating(true);
+    setReloadCounter((c) => c + 1);
+    syncHistoryFlags(prevUrl, prevUrl, 'loading', null);
+  }, [syncHistoryFlags]);
+
+  const handleForward = useCallback(() => {
+    const h = historyRef.current;
+    if (h.index >= h.urls.length - 1) return;
+    h.index += 1;
+    const nextUrl = h.urls[h.index];
+    setIsNavigating(true);
+    setReloadCounter((c) => c + 1);
+    syncHistoryFlags(nextUrl, nextUrl, 'loading', null);
+  }, [syncHistoryFlags]);
+
+  const handleReload = useCallback(() => {
+    if (!sessionState?.url) return;
+    setIsNavigating(true);
+    setReloadCounter((c) => c + 1);
+    syncHistoryFlags(sessionState.url, sessionState.title, 'loading', null);
+  }, [sessionState?.url, sessionState?.title, syncHistoryFlags]);
 
   const handleClearBuffer = useCallback(async () => {
     const sid = sessionIdRef.current;
@@ -295,6 +340,9 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             pageName: opts.pageName,
+            url: sessionState?.url,
+            title: sessionState?.title,
+            loadTimeMs: sessionState?.lastLoadTimeMs,
             clearAfter: opts.clearAfter,
             notes: opts.notes,
           }),
@@ -338,7 +386,7 @@ export default function App() {
         setIsCapturing(false);
       }
     },
-    [activeSuite.id, showToast],
+    [activeSuite.id, sessionState?.url, sessionState?.title, sessionState?.lastLoadTimeMs, showToast],
   );
 
   // Suite & Page CRUD handlers
@@ -491,15 +539,16 @@ export default function App() {
         <CaptureStudio
           sessionState={sessionState}
           sessionError={sessionError}
-          screenshotDataUrl={screenshotDataUrl}
           liveRequests={liveRequests}
           isNavigating={isNavigating}
           isCapturing={isCapturing}
           captureModalOpen={captureModalOpen}
           setCaptureModalOpen={setCaptureModalOpen}
+          reloadCounter={reloadCounter}
           onNavigate={handleNavigate}
-          onAction={handleAction}
-          onViewportChange={handleViewportChange}
+          onBack={handleBack}
+          onForward={handleForward}
+          onReload={handleReload}
           onClearBuffer={handleClearBuffer}
           onCapturePage={handleCapturePage}
           onRestartSession={initSession}

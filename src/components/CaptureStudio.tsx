@@ -1,26 +1,18 @@
-import { type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Camera,
-  CornerDownLeft,
+  ExternalLink,
   Globe,
-  Monitor,
   RotateCw,
   Search,
-  Smartphone,
   Trash2,
 } from 'lucide-react';
-import type { BrowserPageState, CapturedApiCall, ViewportPreset } from '../types/capture';
+import type { BrowserPageState, CapturedApiCall } from '../types/capture';
 import { isNoiseUrl } from '../utils/exporters';
 import { formatBytes, formatDuration, getMethodColor, getStatusDisplay } from '../utils/formatters';
 import { ApiCallInspector } from './ApiCallInspector';
-
-const VIEWPORT_PRESETS: ViewportPreset[] = [
-  { id: 'laptop', label: '1280 × 800', width: 1280, height: 800 },
-  { id: 'desktop', label: '1440 × 900', width: 1440, height: 900 },
-  { id: 'mobile', label: '390 × 844', width: 390, height: 844 },
-];
 
 const DEMO_TARGETS = [
   {
@@ -29,41 +21,35 @@ const DEMO_TARGETS = [
     summary: 'Multi-page store firing category, product, and cart REST APIs',
   },
   {
-    name: 'DummyJSON Playground',
-    url: 'https://dummyjson.com',
-    summary: 'Interactive JSON API showcase with live fetch requests',
-  },
-  {
     name: 'ReqRes API Sandbox',
     url: 'https://reqres.in',
     summary: 'Public QA endpoint tester for GET, POST, PUT, and DELETE flows',
   },
   {
-    name: 'ExpandTesting Practice',
-    url: 'https://practice.expandtesting.com',
-    summary: 'Automation QA sandbox with login, forms, and dynamic pages',
+    name: 'OpenLibrary Catalog',
+    url: 'https://openlibrary.org',
+    summary: 'Dynamic book catalog firing JSON partial & search API calls',
+  },
+  {
+    name: 'JSONPlaceholder',
+    url: 'https://jsonplaceholder.typicode.com',
+    summary: 'REST API showcase with live GitHub repository fetch calls',
   },
 ];
 
 interface CaptureStudioProps {
   sessionState: BrowserPageState | null;
   sessionError: string | null;
-  screenshotDataUrl: string | null;
   liveRequests: CapturedApiCall[];
   isNavigating: boolean;
   isCapturing: boolean;
   captureModalOpen: boolean;
   setCaptureModalOpen: (open: boolean) => void;
+  reloadCounter: number;
   onNavigate: (url: string, clearBuffer?: boolean) => Promise<void>;
-  onAction: (action: {
-    type: 'click' | 'dblclick' | 'type' | 'key' | 'scroll' | 'back' | 'forward' | 'reload';
-    x?: number;
-    y?: number;
-    text?: string;
-    key?: string;
-    deltaY?: number;
-  }) => Promise<void>;
-  onViewportChange: (width: number, height: number) => Promise<void>;
+  onBack: () => void;
+  onForward: () => void;
+  onReload: () => void;
   onClearBuffer: () => Promise<void>;
   onCapturePage: (opts: {
     pageName: string;
@@ -77,26 +63,25 @@ interface CaptureStudioProps {
 export function CaptureStudio({
   sessionState,
   sessionError,
-  screenshotDataUrl,
   liveRequests,
   isNavigating,
   isCapturing,
   captureModalOpen,
   setCaptureModalOpen,
+  reloadCounter,
   onNavigate,
-  onAction,
-  onViewportChange,
+  onBack,
+  onForward,
+  onReload,
   onClearBuffer,
   onCapturePage,
   onRestartSession,
 }: CaptureStudioProps) {
   const [urlInput, setUrlInput] = useState('');
-  const [quickText, setQuickText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('ALL');
   const [hideNoise, setHideNoise] = useState(true);
   const [selectedLiveCallId, setSelectedLiveCallId] = useState<string | null>(null);
-  const [clickRipple, setClickRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   // Capture Modal state
   const [captureName, setCaptureName] = useState('');
@@ -104,8 +89,7 @@ export function CaptureStudio({
   const [clearAfterCapture, setClearAfterCapture] = useState(true);
   const [excludeNoiseOnCapture, setExcludeNoiseOnCapture] = useState(true);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const lastWheelRef = useRef<number>(0);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
     if (sessionState?.url) {
@@ -181,85 +165,6 @@ export function CaptureStudio({
     await onNavigate(urlInput.trim(), false);
   };
 
-  const computeViewportCoords = (e: MouseEvent<HTMLImageElement>): { x: number; y: number } | null => {
-    const img = imgRef.current;
-    if (!img || !sessionState) return null;
-    const rect = img.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    const scaleX = sessionState.viewport.width / rect.width;
-    const scaleY = sessionState.viewport.height / rect.height;
-    return {
-      x: Math.max(0, Math.min(sessionState.viewport.width, Math.round((e.clientX - rect.left) * scaleX))),
-      y: Math.max(0, Math.min(sessionState.viewport.height, Math.round((e.clientY - rect.top) * scaleY))),
-    };
-  };
-
-  const handleViewportClick = async (e: MouseEvent<HTMLImageElement>) => {
-    const coords = computeViewportCoords(e);
-    if (!coords || !imgRef.current) return;
-    const rect = imgRef.current.getBoundingClientRect();
-    setClickRipple({
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
-      id: Date.now(),
-    });
-    setTimeout(() => setClickRipple(null), 350);
-    await onAction({ type: 'click', x: coords.x, y: coords.y });
-  };
-
-  const handleViewportDoubleClick = async (e: MouseEvent<HTMLImageElement>) => {
-    const coords = computeViewportCoords(e);
-    if (!coords) return;
-    await onAction({ type: 'dblclick', x: coords.x, y: coords.y });
-  };
-
-  const handleViewportWheel = (e: WheelEvent<HTMLDivElement>) => {
-    if (!screenshotDataUrl) return;
-    const now = Date.now();
-    if (now - lastWheelRef.current < 120) return;
-    lastWheelRef.current = now;
-    void onAction({ type: 'scroll', deltaY: e.deltaY });
-  };
-
-  const handleViewportKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!screenshotDataUrl) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-    const specialKeys = new Set([
-      'Enter',
-      'Backspace',
-      'Tab',
-      'Escape',
-      'ArrowUp',
-      'ArrowDown',
-      'ArrowLeft',
-      'ArrowRight',
-      'Delete',
-      'Home',
-      'End',
-    ]);
-
-    if (specialKeys.has(e.key)) {
-      e.preventDefault();
-      void onAction({ type: 'key', key: e.key });
-      return;
-    }
-
-    if (e.key.length === 1) {
-      e.preventDefault();
-      void onAction({ type: 'type', text: e.key });
-    }
-  };
-
-  const handleQuickTextSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!quickText) return;
-    const textToSend = quickText;
-    setQuickText('');
-    await onAction({ type: 'type', text: textToSend });
-  };
-
   const handleConfirmCapture = async (e: FormEvent) => {
     e.preventDefault();
     await onCapturePage({
@@ -273,18 +178,21 @@ export function CaptureStudio({
   };
 
   const loadStatusText = (() => {
-    if (!sessionState) return 'Starting browser...';
+    if (!sessionState) return 'Connecting session...';
     if (isNavigating || sessionState.loadState === 'loading') return 'Loading page...';
-    if (sessionState.loadState === 'domcontentloaded') return 'DOM ready, settling network...';
+    if (sessionState.loadState === 'domcontentloaded') return 'DOM ready, loading resources...';
     if (sessionState.loadState === 'loaded') {
       return sessionState.lastLoadTimeMs !== null
         ? `Page loaded · ${formatDuration(sessionState.lastLoadTimeMs)}`
         : 'Page loaded';
     }
-    return 'Browser ready';
+    return 'Ready';
   })();
 
-  const isMobileViewport = sessionState?.viewport.width === 390;
+  const iframeSrc =
+    sessionState?.sessionId && sessionState.url
+      ? `/api/proxy?sid=${encodeURIComponent(sessionState.sessionId)}&url=${encodeURIComponent(sessionState.url)}&_r=${reloadCounter}`
+      : '';
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-slate-50">
@@ -296,7 +204,7 @@ export function CaptureStudio({
             <button
               type="button"
               disabled={!sessionState?.canGoBack || isNavigating}
-              onClick={() => onAction({ type: 'back' })}
+              onClick={onBack}
               title="Back"
               aria-label="Back"
               className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
@@ -306,7 +214,7 @@ export function CaptureStudio({
             <button
               type="button"
               disabled={!sessionState?.canGoForward || isNavigating}
-              onClick={() => onAction({ type: 'forward' })}
+              onClick={onForward}
               title="Forward"
               aria-label="Forward"
               className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
@@ -316,7 +224,7 @@ export function CaptureStudio({
             <button
               type="button"
               disabled={!sessionState?.url || isNavigating}
-              onClick={() => onAction({ type: 'reload' })}
+              onClick={onReload}
               title="Reload page"
               aria-label="Reload page"
               className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-35 disabled:hover:bg-transparent rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
@@ -344,31 +252,6 @@ export function CaptureStudio({
               Go
             </button>
           </form>
-
-          {/* Viewport Switcher */}
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg shrink-0">
-            {VIEWPORT_PRESETS.map((preset) => {
-              const active = sessionState?.viewport.width === preset.width;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onViewportChange(preset.width, preset.height)}
-                  title={preset.label}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    active ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {preset.id === 'mobile' ? (
-                    <Smartphone className="w-3.5 h-3.5" />
-                  ) : (
-                    <Monitor className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden xl:inline">{preset.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         {/* Sub-toolbar: Load Status & Quick Page Capture */}
@@ -425,140 +308,89 @@ export function CaptureStudio({
               onClick={onRestartSession}
               className="px-2.5 py-1 font-medium text-red-800 bg-white border border-red-200 rounded hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Reset Browser
+              Reset Session
             </button>
           </div>
         )}
 
-        {/* Interactive Browser Viewport */}
-        <div
-          tabIndex={0}
-          onWheel={handleViewportWheel}
-          onKeyDown={handleViewportKeyDown}
-          className="flex-1 overflow-auto bg-slate-100 p-4 flex flex-col items-center justify-start focus:outline-none"
-        >
-          {screenshotDataUrl ? (
-            <div
-              className={`relative bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs ${
-                isMobileViewport ? 'max-w-[390px] w-full' : 'w-full max-w-[1280px]'
-              }`}
-            >
-              <img
-                ref={imgRef}
-                src={screenshotDataUrl}
-                alt={sessionState?.title || 'Remote browser viewport'}
-                onClick={handleViewportClick}
-                onDoubleClick={handleViewportDoubleClick}
-                draggable={false}
-                className="w-full h-auto block select-none cursor-pointer"
-              />
-              {clickRipple && (
-                <span
-                  key={clickRipple.id}
-                  style={{ left: clickRipple.x - 10, top: clickRipple.y - 10 }}
-                  className="pointer-events-none absolute w-5 h-5 rounded-full border-2 border-blue-600 bg-blue-500/20 animate-ping"
-                />
-              )}
-            </div>
+        {/* Interactive Proxied Browser Iframe */}
+        <div className="flex-1 overflow-hidden bg-slate-100 flex flex-col">
+          {iframeSrc ? (
+            <iframe
+              ref={iframeRef}
+              key={iframeSrc}
+              src={iframeSrc}
+              title={sessionState?.title || 'Target web application'}
+              className="w-full h-full border-0 bg-white"
+            />
           ) : (
-            <div className="w-full max-w-2xl my-auto bg-white border border-slate-200 rounded-xl p-8">
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
-                Navigate pages manually and capture every loaded API call
-              </h1>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Enter any public web application URL above to open an interactive browser session.
-                Click through pages, sign in, or trigger actions—then capture each page one by one
-                to save its API endpoints, request headers, request bodies, and response payloads.
-              </p>
+            <div className="flex-1 overflow-auto p-6 flex items-center justify-center">
+              <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-xl p-8">
+                <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
+                  Navigate pages manually and capture every loaded API call
+                </h1>
+                <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+                  Enter any public web application URL above to load it interactively inside NetCraft.
+                  Click through pages, sign in, or trigger actions—then capture each page one by one
+                  to save its Fetch and XHR endpoints, request headers, request bodies, and response
+                  payloads.
+                </p>
 
-              <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-200">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">01. Load &amp; Browse</div>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                    Wait for the page to finish loading or click links directly in the viewport.
-                  </p>
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-200">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">01. Load &amp; Browse</div>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      Wait for the page to finish loading or click links directly on the live page.
+                    </p>
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">02. Capture Page</div>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      Snapshot all Fetch &amp; XHR calls made for that page into your test suite.
+                    </p>
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">03. Export Tests</div>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      Download Postman collections, Playwright API specs, HAR, or cURL snippets.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">02. Capture Page</div>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                    Snapshot all XHR &amp; Fetch calls made for that page into your test suite.
-                  </p>
-                </div>
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">03. Export Tests</div>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                    Download Postman collections, Playwright API specs, HAR, or cURL snippets.
-                  </p>
-                </div>
-              </div>
 
-              <div className="mt-6 pt-6 border-t border-slate-200">
-                <div className="text-xs font-semibold text-slate-900 mb-3">
-                  Try a public test target
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {DEMO_TARGETS.map((target) => (
-                    <button
-                      key={target.url}
-                      type="button"
-                      disabled={!sessionState || isNavigating}
-                      onClick={() => {
-                        setUrlInput(target.url);
-                        void onNavigate(target.url, true);
-                      }}
-                      className="text-left p-3 border border-slate-200 rounded-lg hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      <div className="text-xs font-semibold text-slate-900">{target.name}</div>
-                      <div className="mt-0.5 text-xs font-mono text-blue-700 truncate">
-                        {target.url}
-                      </div>
-                      <div className="mt-1 text-xs text-slate-500 line-clamp-1">
-                        {target.summary}
-                      </div>
-                    </button>
-                  ))}
+                <div className="mt-6 pt-6 border-t border-slate-200">
+                  <div className="text-xs font-semibold text-slate-900 mb-3">
+                    Try a public test target
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {DEMO_TARGETS.map((target) => (
+                      <button
+                        key={target.url}
+                        type="button"
+                        disabled={!sessionState || isNavigating}
+                        onClick={() => {
+                          setUrlInput(target.url);
+                          void onNavigate(target.url, true);
+                        }}
+                        className="text-left p-3 border border-slate-200 rounded-lg hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">{target.name}</span>
+                          <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
+                        </div>
+                        <div className="mt-0.5 text-xs font-mono text-blue-700 truncate">
+                          {target.url}
+                        </div>
+                        <div className="mt-1 text-xs text-slate-500 line-clamp-1">
+                          {target.summary}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
           )}
         </div>
-
-        {/* Inline Input Helper Bar for effortless form entry inside remote browser */}
-        {screenshotDataUrl && (
-          <div className="bg-white border-t border-slate-200 px-4 py-2 flex items-center gap-2 shrink-0">
-            <form onSubmit={handleQuickTextSubmit} className="flex-1 flex items-center gap-2">
-              <input
-                type="text"
-                value={quickText}
-                onChange={(e) => setQuickText(e.target.value)}
-                placeholder="Click a field in the viewport above, then type here or directly on the page..."
-                className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
-              />
-              <button
-                type="submit"
-                disabled={!quickText}
-                className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Send Text
-              </button>
-            </form>
-            <button
-              type="button"
-              onClick={() => onAction({ type: 'key', key: 'Enter' })}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              <CornerDownLeft className="w-3.5 h-3.5" />
-              <span>Enter</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onAction({ type: 'key', key: 'Tab' })}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              Tab
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Right Panel: Live Network Buffer */}
@@ -570,7 +402,7 @@ export function CaptureStudio({
               <div className="mt-0.5 text-xs text-slate-500 tabular-nums flex items-center gap-1.5">
                 <span>{filteredCalls.length} shown</span>
                 <span aria-hidden="true">·</span>
-                <span>{apiOnlyCount} XHR/Fetch total</span>
+                <span>{apiOnlyCount} Fetch/XHR total</span>
                 {hiddenNoiseCount > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -676,8 +508,8 @@ export function CaptureStudio({
               <p className="text-xs font-medium text-slate-700">No API calls in current buffer</p>
               <p className="mt-1 text-xs text-slate-500">
                 {sessionState?.url
-                  ? 'Interact with the page or wait for XHR/Fetch requests to fire, then click Capture Page.'
-                  : 'Load a URL in the browser viewport to start intercepting API traffic.'}
+                  ? 'Interact with the page or wait for Fetch/XHR requests to fire, then click Capture Page.'
+                  : 'Load a URL in the viewport to start intercepting Fetch & XHR API traffic.'}
               </p>
             </div>
           )}
